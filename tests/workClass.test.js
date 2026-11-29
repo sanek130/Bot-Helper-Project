@@ -72,3 +72,30 @@ test('без класса возвращается пустая строка, а
   assert.equal(ownClassKeyOf({ school: 'школа 25' }), '');
   assert.deepEqual(describeClassKey(''), { school: '', className: '' });
 });
+// Регрессия: экран «Мой класс» (состав, заявки, голоса) — про членство, поэтому строится
+// по собственному классу. Рабочий класс staff — инструмент для ДЗ и расписания, и если
+// подставить его в «Мой класс», человек из школы 25 видел там чужую школу 72.
+test('членство берётся из собственного класса, а не из рабочего', () => {
+  const staff = { ...moderatorForeign };
+  assert.equal(ownClassKeyOf(staff), 'школа 25::10А');
+  assert.equal(getWorkClassKey(staff), 'школа 72::9Б');
+  // Это два разных класса — именно поэтому их нельзя смешивать.
+  assert.notEqual(ownClassKeyOf(staff), getWorkClassKey(staff));
+});
+
+test('у обычного участника членство и рабочий класс совпадают', () => {
+  for (const user of [student, classAdmin, moderatorOwn]) {
+    assert.equal(ownClassKeyOf(user), getWorkClassKey(user));
+  }
+});
+
+test('пометка о чужом рабочем классе нужна только staff с выбранным классом', () => {
+  // Условие то же, что и в интерфейсе: staff, workClassKey задан и отличается от своего.
+  const needsNote = (user) => isStaff(user) && Boolean(user.workClassKey) && getWorkClassKey(user) !== ownClassKeyOf(user);
+  assert.equal(needsNote(moderatorForeign), true);
+  assert.equal(needsNote(creatorForeign), true);
+  assert.equal(needsNote(moderatorOwn), false);
+  assert.equal(needsNote(student), false);
+  // Даже если поле осталось в документе, участнику оно ничего не даёт.
+  assert.equal(needsNote({ ...student, workClassKey: 'школа 72::9Б' }), false);
+});

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../auth.js';
 import { asyncRoute, errorCode, requireClassEditor, canEditClass, canEditHomework } from '../helpers.js';
 import { isModerator, isCreator } from '../../bot/roles.js';
-import { getWorkClassKey, describeClassKey } from '../../bot/guards.js';
+import { getWorkClassKey, ownClassKeyOf, describeClassKey } from '../../bot/guards.js';
 import { notifyUser } from '../../bot/notify.js';
 import { TEXTS } from '../../bot/texts.js';
 import { getVoteKeyboard } from '../../bot/keyboards.js';
@@ -46,9 +46,10 @@ localClassRouter.get(
   '/',
   asyncRoute(async (req, res) => {
     const user = req.user;
-    // Тот же рабочий класс, что и в боте: у staff это выбранный класс, у остальных — свой.
-    // Раньше здесь стоял classKeyOf(user), и шапка с составом расходились у staff.
-    const classKey = getWorkClassKey(user) || classKeyOf(user);
+    // Экран про членство строится по собственному классу. Рабочий класс staff
+    // (для ДЗ и расписания) здесь не подставляется: иначе человек из школы 25
+    // видел в своём классе чужую школу 72.
+    const classKey = ownClassKeyOf(user);
     if (!classKey) return res.status(400).json({ error: 'no_class' });
     const [members, pending, ownRequest] = await Promise.all([
       getClassMembers(classKey),
@@ -68,6 +69,8 @@ localClassRouter.get(
       canVote: user.classStatus === 'member' && !user.voteBlocked,
       isStaff: isModerator(user),
       isCreator: isCreator(user),
+      // У staff ДЗ может идти в другой класс — отдаём его отдельно, не подменяя свой.
+      workClassKey: isModerator(user) ? getWorkClassKey(user) : '',
       requiredVotes: ownRequest ? ownRequest.requiredVotes : requiredVotesFor(members.length),
       members: members.map(memberView),
       pending: pending.map((request) => ({

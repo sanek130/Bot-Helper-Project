@@ -11,7 +11,7 @@ import {
   getMenuOnlyKeyboard,
 } from '../keyboards.js';
 import { show, say, toast } from '../ui.js';
-import { canManageTargetClass, getWorkClassKey, describeClassKey } from '../guards.js';
+import { canManageTargetClass, getWorkClassKey, getStaffClassKey, ownClassKeyOf, isStaff, describeClassKey } from '../guards.js';
 import { isModerator, isCreator, canEditHomework } from '../roles.js';
 import { notifyUser } from '../notify.js';
 import { getUserBySpecId } from '../../services/userService.js';
@@ -33,7 +33,7 @@ import {
   cancelOwnRequest,
   requiredVotesFor,
 } from '../../services/localClassService.js';
-import { fill } from '../../utils/normalize.js';
+import { fill, escapeHtml } from '../../utils/normalize.js';
 import { capitalize } from '../../utils/subjects.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -64,29 +64,34 @@ function whenText(date) {
   return `${Math.floor(hours / 24)} дн назад`;
 }
 
-// Свой класс (или рабочий класс модератора). Модератор без workClassKey смотрит свой.
+// Состав и членство — всегда по собственному классу человека.
 function viewerClassKey(user) {
-  return getWorkClassKey(user);
+  return ownClassKeyOf(user);
 }
 
 async function classVars(user) {
-  // Состав строится по рабочему классу: у staff это выбранный класс, у остальных — свой.
-  // Раньше здесь стоял classKeyOf(user), и у staff шапка и список могли разойтись.
-  const classKey = getWorkClassKey(user) || classKeyOf(user) || '';
+  // «Мой класс» — про членство: заявки, голоса и состав своего класса.
+  // Рабочий класс staff (он нужен для ДЗ и расписания) здесь не подставляется:
+  // иначе человек из школы 25 видел в «своём классе» чужую школу 72.
+  const classKey = ownClassKeyOf(user);
   if (!classKey) return null;
   const members = await getClassMembers(classKey);
   // Заявку ищем при любом статусе, кроме участника: она могла остаться открытой
   // даже если статус в User ещё не обновился.
   const pendingRequest = user.classStatus === 'member' ? null : await getPendingRequest(classKey, user.specId);
   const pending = pendingRequest ? await listPendingRequests(classKey) : [];
-  // Школа и класс в шапке берутся из того же ключа, по которому собран состав:
-  // у staff с чужим рабочим классом шапка иначе показывала бы его собственный класс.
   const { school, className } = describeClassKey(classKey);
+  // У staff ДЗ и расписание могут идти в другой (рабочий) класс — говорим об этом прямо,
+  // чтобы экран про членство не выглядел противоречиво.
+  const workKey = getStaffClassKey(user);
+  const otherWork = isStaff(user) && Boolean(user.workClassKey) && workKey !== classKey;
+  const work = describeClassKey(workKey);
   return {
     classKey,
     members,
     pendingRequest,
     pending,
+    otherWork,
     vars: {
       school: capitalize(school),
       class: className,
@@ -95,6 +100,7 @@ async function classVars(user) {
       rights: canEditHomework(user) ? TEXTS.LC_RIGHTS_ADMIN : TEXTS.LC_RIGHTS_MEMBER,
       votes: pendingRequest ? pendingRequest.votes.length : 0,
       required: pendingRequest ? pendingRequest.requiredVotes : requiredVotesFor(members.length),
+      workNote: otherWork ? fill(TEXTS.LC_WORK_NOTE, { school: capitalize(work.school), class: work.className }) : '',
     },
   };
 }
@@ -110,7 +116,15 @@ export async function showLocalClass(ctx, { forceNew = false, notice = '' } = {}
   } else if (user.classStatus === 'kicked') text = fill(TEXTS.LC_HOME_KICKED, info.vars);
   else text = fill(TEXTS.LC_HOME_GUEST, { ...info.vars, votes: requiredVotesFor(info.members.length) });
   if (notice) text = `${notice}\n\n${text}`;
-  return show(ctx, text, getLocalClassKeyboard(user, { pending: Boolean(info.pendingRequest) }), { forceNew });
+  // У staff с чужим рабочим классом — отдельная кнопка на состав этого класса.
+  const work = info.otherWork ? describeClassKey(getWorkClassKey(user)) : null;
+  const workLabel = work ? `${capitalize(work.school)}, ${work.className}` : '';
+  return show(
+    ctx,
+    text,
+    getLocalClassKeyboard(user, { pending: Boolean(info.pendingRequest), showWork: Boolean(work), workLabel }),
+    { forceNew },
+  );
 }
 
 // После регистрации: если класс уже существовал, предлагаем подать заявку.
@@ -243,9 +257,10 @@ export function localClassFlow(bot) {
 
   // ---------- Состав класса ----------
 
-  async function showMembers(ctx, page = 0) {
+  // scope='own' — собственный класс (членство), scope='work' — рабочий класс staff.
+  async function showMembers(ctx, page = 0, scope = 'own') {
     const user = ctx.state.user || ctx.user;
-    const classKey = viewerClassKey(user);
+    const classKey = scope === 'work' ? getStaffClassKey(user) : viewerClassKey(user);
     if (!classKey) return show(ctx, TEXTS.LC_NO_CLASS, getMenuOnlyKeyboard(user));
     const isStaff = isModerator(user);
     if (!isStaff && user.classStatus !== 'member') return toast(ctx, TEXTS.LC_NO_RIGHTS, true);
@@ -271,28 +286,35 @@ export function localClassFlow(bot) {
       (lines.length ? lines.join('') : '\n' + TEXTS.LC_MEMBER_EMPTY) +
       counter +
       TEXTS.LC_MEMBERS_FOOTER;
-    return show(ctx, text, getMembersKeyboard(members, user, current));
+    return show(ctx, text, getMembersKeyboard(members, user, current, scope));
   }
 
-  bot.action(/^lc:members(?::(\d{1,4}))?$/, async (ctx) => showMembers(ctx, ctx.match?.[1] || 0));
+  bot.action(/^lc:members(?::(\d{1,4}))?$/, async (ctx) => showMembers(ctx, ctx.match?.[1] || 0, 'own'));
+  // Состав рабочего класса staff: отдельный вход, чтобы «свой класс» не подменялся чужим.
+  bot.action(/^lc:members_work(?::(\d{1,4}))?$/, async (ctx) => showMembers(ctx, ctx.match?.[1] || 0, 'work'));
+  bot.action(/^lc:member_work:([0-9a-f-]{36})$/, async (ctx) => showMemberCard(ctx, ctx.match[1], 'work'));
 
-  bot.action(/^lc:member:([0-9a-f-]{36})$/, async (ctx) => {
+  async function showMemberCard(ctx, specId, scope = 'own') {
     const user = ctx.state.user || ctx.user;
-    const member = await getUserBySpecId(ctx.match[1]);
+    const member = await getUserBySpecId(specId);
     if (!member) return toast(ctx, TEXTS.LC_MEMBER_GONE, true);
     if (!canManageTargetClass(user, getClassKey(member.school || '', member.class || ''))) {
       return toast(ctx, TEXTS.LC_NO_RIGHTS, true);
     }
     const role = ROLE_LABELS[member.role] || member.role;
     const status = TEXTS[`LC_STATUS_${String(member.classStatus || 'guest').toUpperCase()}`] || member.classStatus;
+    // Имя приходит из Telegram: без экранирования '<b>' в имени ломает разметку.
+    const name = escapeHtml(member.firstName || 'Без имени');
     const text =
-      `<b>${member.firstName || 'Без имени'}</b>\n` +
-      `Username: @${member.username || 'нет'}\n` +
-      `Класс: ${capitalize(member.school || '')}, ${member.class || ''}\n` +
+      `<b>${name}</b>\n` +
+      `Username: @${escapeHtml(member.username || 'нет')}\n` +
+      `Класс: ${escapeHtml(capitalize(member.school || ''))}, ${escapeHtml(member.class || '')}\n` +
       `Роль: ${role}\n` +
       `Статус: ${status}${member.voteBlocked ? TEXTS.LC_VOTE_MUTED : ''}`;
-    return show(ctx, text, getMemberCardKeyboard(member, user, user));
-  });
+    return show(ctx, text, getMemberCardKeyboard(member, user, user, scope));
+  }
+
+  bot.action(/^lc:member:([0-9a-f-]{36})$/, async (ctx) => showMemberCard(ctx, ctx.match[1], 'own'));
 
   bot.action(/^lc:kick:([0-9a-f-]{36})$/, async (ctx) => {
     const user = ctx.state.user || ctx.user;
