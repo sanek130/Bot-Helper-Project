@@ -8,7 +8,7 @@ import { getAdminStats } from '../../services/statsService.js';
 import { countUsersOverview, setWorkClassKey } from '../../services/userService.js';
 import { countOpenReports } from '../../services/reportService.js';
 import { countOpenTickets } from '../../services/supportService.js';
-import { listClassKeys, getClassKey } from '../../services/homeworkService.js';
+import { listClassKeys, getClassKey, parseClassKey } from '../../services/homeworkService.js';
 import { fill } from '../../utils/normalize.js';
 
 export { requireAdmin, requireCreator, requireModerator, canModerate };
@@ -63,7 +63,9 @@ async function applyWorkClass(ctx, classKey) {
 // Ручной ввод класса: школа приводится к нижнему регистру, буква класса — к верхнему,
 // как это делает регистрация («гимназия 25» и «10А»).
 export function parseManualClassKey(text) {
-  const [schoolRaw, classRaw] = String(text ?? '').split('::');
+  // Разбираем как везде: школа — до первого '::', класс — остаток. Ручное деление
+  // на две части теряло класс, если в названии школы тоже есть '::'.
+  const { school: schoolRaw, class: classRaw } = parseClassKey(text);
   const school = String(schoolRaw ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
   const match = String(classRaw ?? '').replace(/\s+/g, '').match(/^(\d{1,2})([а-яё])$/i);
   if (!school || school.length > 80 || !match) return null;

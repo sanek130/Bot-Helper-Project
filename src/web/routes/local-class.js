@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../auth.js';
 import { asyncRoute, errorCode, requireClassEditor, canEditClass, canEditHomework } from '../helpers.js';
 import { isModerator, isCreator } from '../../bot/roles.js';
+import { getWorkClassKey, describeClassKey } from '../../bot/guards.js';
 import { notifyUser } from '../../bot/notify.js';
 import { TEXTS } from '../../bot/texts.js';
 import { getVoteKeyboard } from '../../bot/keyboards.js';
@@ -45,17 +46,20 @@ localClassRouter.get(
   '/',
   asyncRoute(async (req, res) => {
     const user = req.user;
-    const classKey = classKeyOf(user);
+    // Тот же рабочий класс, что и в боте: у staff это выбранный класс, у остальных — свой.
+    // Раньше здесь стоял classKeyOf(user), и шапка с составом расходились у staff.
+    const classKey = getWorkClassKey(user) || classKeyOf(user);
     if (!classKey) return res.status(400).json({ error: 'no_class' });
     const [members, pending, ownRequest] = await Promise.all([
       getClassMembers(classKey),
       isModerator(user) || user.classStatus === 'member' ? listPendingRequests(classKey) : [],
       user.classStatus === 'member' ? null : getPendingRequest(classKey, user.specId),
     ]);
+    const { school, className } = describeClassKey(classKey);
     return res.json({
       classKey,
-      school: capitalize(user.school || ''),
-      className: user.class || '',
+      school: capitalize(school),
+      className,
       classStatus: user.classStatus || 'guest',
       voteBlocked: Boolean(user.voteBlocked),
       canManage: isModerator(user) || user.classStatus === 'member',
@@ -92,7 +96,8 @@ localClassRouter.get(
   '/all',
   requireClassEditor((req) => req.query),
   asyncRoute(async (req, res) => {
-    const [school, className] = String(req.classKey).split('::');
+    // Разделитель '::' один, остаток уходит в название класса — как в parseClassKey.
+    const { school, className } = describeClassKey(req.classKey);
     const users = await getClassUsers(school, className);
     return res.json({ classKey: req.classKey, users: users.map(memberView) });
   }),

@@ -11,7 +11,7 @@ import {
   getMenuOnlyKeyboard,
 } from '../keyboards.js';
 import { show, say, toast } from '../ui.js';
-import { canManageTargetClass, getWorkClassKey } from '../guards.js';
+import { canManageTargetClass, getWorkClassKey, describeClassKey } from '../guards.js';
 import { isModerator, isCreator, canEditHomework } from '../roles.js';
 import { notifyUser } from '../notify.js';
 import { getUserBySpecId } from '../../services/userService.js';
@@ -70,21 +70,26 @@ function viewerClassKey(user) {
 }
 
 async function classVars(user) {
-  const classKey = classKeyOf(user) || viewerClassKey(user) || '';
+  // Состав строится по рабочему классу: у staff это выбранный класс, у остальных — свой.
+  // Раньше здесь стоял classKeyOf(user), и у staff шапка и список могли разойтись.
+  const classKey = getWorkClassKey(user) || classKeyOf(user) || '';
   if (!classKey) return null;
   const members = await getClassMembers(classKey);
   // Заявку ищем при любом статусе, кроме участника: она могла остаться открытой
   // даже если статус в User ещё не обновился.
   const pendingRequest = user.classStatus === 'member' ? null : await getPendingRequest(classKey, user.specId);
   const pending = pendingRequest ? await listPendingRequests(classKey) : [];
+  // Школа и класс в шапке берутся из того же ключа, по которому собран состав:
+  // у staff с чужим рабочим классом шапка иначе показывала бы его собственный класс.
+  const { school, className } = describeClassKey(classKey);
   return {
     classKey,
     members,
     pendingRequest,
     pending,
     vars: {
-      school: capitalize(user.school || ''),
-      class: user.class || '',
+      school: capitalize(school),
+      class: className,
       members: members.length,
       pending: pending.length,
       rights: canEditHomework(user) ? TEXTS.LC_RIGHTS_ADMIN : TEXTS.LC_RIGHTS_MEMBER,
@@ -244,12 +249,10 @@ export function localClassFlow(bot) {
     if (!classKey) return show(ctx, TEXTS.LC_NO_CLASS, getMenuOnlyKeyboard(user));
     const isStaff = isModerator(user);
     if (!isStaff && user.classStatus !== 'member') return toast(ctx, TEXTS.LC_NO_RIGHTS, true);
-    // Модератор смотрит рабочий класс, обычный участник — свой.
-    const { school, class: className } = (() => {
-      const [s, c] = String(classKey).split('::');
-      return { school: s, class: c };
-    })();
     const members = await getClassMembers(classKey);
+    // Шапку разбираем тем же парсером, что и остальной код: школа с '::' в названии
+    // иначе обрезалась бы.
+    const { school, className } = describeClassKey(classKey);
     // Список листается страницами: в классе может быть больше десяти человек,
     // а раньше хвост списка просто отрезался.
     const { slice, start, pages, page: current, total } = membersPage(members, page);

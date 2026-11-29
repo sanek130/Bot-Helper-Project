@@ -9,12 +9,11 @@ import {
 } from '../keyboards.js';
 import { show, say, toast } from '../ui.js';
 import { getSession, patchSession } from '../sessions.js';
-import { requireActive, getWorkClassKey } from '../guards.js';
+import { requireActive, getWorkClassKey, describeClassKey, isWorkingClass } from '../guards.js';
 import { canManageClass } from '../roles.js';
 import { config } from '../../config.js';
 import { User } from '../../db/models/User.js';
 import {
-  getClassKey,
   getSubjectsForDate,
   toggleCompletedHomework,
   isCompleted,
@@ -69,11 +68,16 @@ async function authorNames(items) {
 
 export async function buildDayCard(user, classKey, dateKey) {
   const subjects = await getSubjectsForDate(classKey, dateKey);
-  const header = fill(TEXTS.DAY_HEADER, {
+  // Школа и класс в шапке берутся из того же ключа, по которому читаются ДЗ:
+  // иначе у staff с чужим рабочим классом шапка показывала бы не тот класс.
+  const { school, className } = describeClassKey(classKey);
+  // У staff отмечаем, что класс рабочий: иначе непонятно, почему школа в карточке чужая.
+  const headerKey = isWorkingClass(user, classKey) ? TEXTS.DAY_HEADER_STAFF : TEXTS.DAY_HEADER;
+  const header = fill(headerKey, {
     dayTitle: getDayTitle(dateKey),
     dateHuman: formatDateHuman(dateKey),
-    school: capitalize(user.school),
-    class: user.class,
+    school: capitalize(school),
+    class: className,
   });
   if (subjects.length === 0) {
     return { subjects, text: `${header}\n\n${fill(TEXTS.DAY_EMPTY, { dateKey: formatDayMonth(dateKey) })}` };
@@ -105,7 +109,8 @@ export async function showDayHomework(ctx, dateKey, { forceNew = false } = {}) {
   const user = await requireClassUser(ctx);
   if (!user) return null;
   if (!isDateKey(dateKey)) dateKey = getToday();
-  const classKey = getClassKey(user.school, user.class);
+  // Класс тот же, что и для записи: у staff это выбранный рабочий класс.
+  const classKey = getWorkClassKey(user);
   const { subjects, text } = await buildDayCard(user, classKey, dateKey);
   const keyboard = subjects.length === 0 ? getEmptyDayKeyboard(dateKey, user) : getDayCardKeyboard(dateKey, subjects, user);
   await touchUserActivity(user.tgId, { incrementViews: subjects.length > 0 });
@@ -115,12 +120,14 @@ export async function showDayHomework(ctx, dateKey, { forceNew = false } = {}) {
 export async function showWeekHomework(ctx, offset = 0) {
   const user = await requireClassUser(ctx);
   if (!user) return null;
-  const classKey = getClassKey(user.school, user.class);
+  const classKey = getWorkClassKey(user);
   const week = getWeekDates(offset);
-  const header = fill(TEXTS.WEEK_HEADER, {
+  const { school, className } = describeClassKey(classKey);
+  const headerKey = isWorkingClass(user, classKey) ? TEXTS.WEEK_HEADER_STAFF : TEXTS.WEEK_HEADER;
+  const header = fill(headerKey, {
     range: `${formatDayMonth(week[0].dateKey)}–${formatDayMonth(week[6].dateKey)}`,
-    school: capitalize(user.school),
-    class: user.class,
+    school: capitalize(school),
+    class: className,
   });
   const blocks = [];
   for (const day of week) {
@@ -149,7 +156,7 @@ export async function showCalendar(ctx, mode = 'show', offset = 0) {
   const user = mode === 'show' ? await requireClassUser(ctx) : await requireActive(ctx);
   if (!user) return null;
   const safeOffset = Math.min(CAL_FORWARD_LIMIT, Math.max(calendarBackLimit(), Number(offset) || 0));
-  const classKey = mode === 'show' ? getClassKey(user.school, user.class) : getWorkClassKey(user);
+  const classKey = getWorkClassKey(user);
   if (!classKey) return show(ctx, TEXTS.NO_CLASS);
   const week = getWeekDates(safeOffset);
   const dates = await getDatesWithHomework(classKey, week[0].dateKey, week[6].dateKey);
@@ -228,7 +235,7 @@ export function homeworkFlow(bot) {
     const user = await requireClassUser(ctx);
     if (!user) return null;
     const [, dateKey, subjectHash] = ctx.match;
-    const subjects = await getSubjectsForDate(getClassKey(user.school, user.class), dateKey);
+    const subjects = await getSubjectsForDate(getWorkClassKey(user), dateKey);
     if (!subjects.some((item) => item.subjectHash === subjectHash)) {
       await toast(ctx, TEXTS.STALE_MENU);
       return showDayHomework(ctx, dateKey);
@@ -241,9 +248,10 @@ export function homeworkFlow(bot) {
     const user = await requireClassUser(ctx);
     if (!user) return null;
     const dateKey = ctx.match[1];
-    const subjects = await getSubjectsForDate(getClassKey(user.school, user.class), dateKey);
+    const subjects = await getSubjectsForDate(getWorkClassKey(user), dateKey);
     const withPhotos = subjects.filter((item) => item.photoIds.length > 0);
     if (withPhotos.length === 0) return say(ctx, TEXTS.PHOTO_NONE, getPhotoExpiredKeyboard(dateKey, user));
+    const photoSchool = describeClassKey(getWorkClassKey(user)).school;
     let expired = false;
     for (const item of withPhotos) {
       const total = item.photoIds.length;
@@ -251,7 +259,7 @@ export function homeworkFlow(bot) {
         const vars = {
           icon: getSubjectIcon(item.subjectName),
           subject: capitalize(item.subjectName),
-          school: capitalize(user.school),
+          school: capitalize(photoSchool),
           n: i + 1,
           total,
         };
@@ -264,11 +272,12 @@ export function homeworkFlow(bot) {
       }
     }
     if (expired) return say(ctx, TEXTS.PHOTO_EXPIRED, getPhotoExpiredKeyboard(dateKey, user));
+    const photoHeader = describeClassKey(getWorkClassKey(user));
     return say(ctx, fill(TEXTS.DAY_HEADER, {
       dayTitle: getDayTitle(dateKey),
       dateHuman: formatDateHuman(dateKey),
-      school: capitalize(user.school),
-      class: user.class,
+      school: capitalize(photoHeader.school),
+      class: photoHeader.className,
     }), getCopyDayKeyboard(dateKey, user));
   });
 
@@ -276,10 +285,11 @@ export function homeworkFlow(bot) {
     const user = await requireClassUser(ctx);
     if (!user) return null;
     const dateKey = ctx.match[1];
-    const subjects = await getSubjectsForDate(getClassKey(user.school, user.class), dateKey);
+    const subjects = await getSubjectsForDate(getWorkClassKey(user), dateKey);
+    const copyClass = describeClassKey(getWorkClassKey(user));
     const header = fill(
       TEXTS.COPY_HEADER,
-      { dayTitle: getDayTitle(dateKey), dateHuman: formatDateHuman(dateKey), school: capitalize(user.school), class: user.class },
+      { dayTitle: getDayTitle(dateKey), dateHuman: formatDateHuman(dateKey), school: capitalize(copyClass.school), class: copyClass.className },
       { escape: false },
     );
     const body = subjects.length

@@ -206,6 +206,10 @@ export const TEXTS = {
 
   // Просмотр ДЗ
   DAY_HEADER: '<b>📅 {dayTitle} · {dateHuman}</b>\n{school}, класс {class}',
+  // Staff работает с рабочим классом, который может быть не его собственным:
+  // без пометки непонятно, почему в карточке чужая школа.
+  DAY_HEADER_STAFF: '<b>📅 {dayTitle} · {dateHuman}</b>\n{school}, класс {class} · рабочий класс',
+  WEEK_HEADER_STAFF: '<b>📅 Неделя · {range}</b>\n{school}, класс {class} · рабочий класс',
   DAY_EMPTY: 'На {dateKey} ДЗ нет. Отдыхай!',
   DAY_SUBJECT: '{mark} {icon} <b>{subject}</b>\n{text}',
   DAY_NOTHING: 'Ничего не задано.',
