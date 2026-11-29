@@ -2,8 +2,8 @@ import { TEXTS } from '../texts.js';
 import { getScheduleKeyboard, getScheduleUpdatedKeyboard, getCancelKeyboard, getMenuOnlyKeyboard } from '../keyboards.js';
 import { show, say } from '../ui.js';
 import { setSession, clearSession } from '../sessions.js';
-import { requireActive, requireHomeworkEditor, getWorkClassKey } from '../guards.js';
-import { getClassKey, getSchedulePhoto, setSchedulePhoto, parseClassKey } from '../../services/homeworkService.js';
+import { requireActive, requireHomeworkEditor, getWorkClassKey, ownClassKeyOf } from '../guards.js';
+import { getSchedulePhoto, setSchedulePhoto, parseClassKey } from '../../services/homeworkService.js';
 import { fill } from '../../utils/normalize.js';
 import { capitalize } from '../../utils/subjects.js';
 
@@ -21,7 +21,8 @@ export async function showSchedule(ctx, { forceNew = false } = {}) {
   const photoId = await getSchedulePhoto(classKey);
   if (!photoId) return (forceNew ? say : show)(ctx, TEXTS.SCHEDULE_EMPTY, getScheduleKeyboard(user, false));
   const { school, class: className } = parseClassKey(classKey);
-  const ownClass = user.school && user.class && classKey === getClassKey(user.school, user.class);
+  // Город показываем только для своего класса: у чужого рабочего класса он неизвестен.
+  const ownClass = Boolean(ownClassKeyOf(user)) && classKey === ownClassKeyOf(user);
   const caption = fill(TEXTS.SCHEDULE_CAPTION, {
     city: ownClass ? capitalize(user.city) : '—',
     school: capitalize(school),

@@ -1,6 +1,6 @@
 import { TEXTS } from './texts.js';
 import { getUserByTgId } from '../services/userService.js';
-import { getClassKey } from '../services/homeworkService.js';
+import { getClassKey, parseClassKey } from '../services/homeworkService.js';
 import { isModerator, isCreator, canManageClass as canManage, canEditHomework as canEdit, isClassMember } from './roles.js';
 import { getMenuOnlyKeyboard, getUnregisteredKeyboard } from './keyboards.js';
 import { show, toast } from './ui.js';
@@ -79,10 +79,46 @@ export function canModerate(actor, target, action = 'view') {
   return isModerator(actor);
 }
 
-// Админ работает только со своим классом; модератор и создатель — с выбранным рабочим классом.
+// Класс, с которым человек работает прямо сейчас, — единственный источник истины.
+// Раньше карточка дня читала user.school/class, а добавление ДЗ писало в getWorkClassKey(user).
+// У модератора и создателя эти значения расходятся, и ДЗ уходило в один класс, а шапка
+// показывала другой. Теперь чтение и запись берут одно и то же значение.
 export function getWorkClassKey(user) {
   if (!user) return '';
-  if (isModerator(user) && user.workClassKey) return user.workClassKey;
-  if (!user.school || !user.class) return '';
+  if (isStaff(user)) return getStaffClassKey(user);
+  return ownClassKeyOf(user);
+}
+
+// Свой класс аккаунта: школа и класс самого пользователя.
+export function ownClassKeyOf(user) {
+  if (!user?.school || !user?.class) return '';
   return getClassKey(user.school, user.class);
+}
+
+// Рабочий класс staff: выбранный в панели, иначе собственный.
+export function getStaffClassKey(user) {
+  if (user?.workClassKey) return user.workClassKey;
+  return ownClassKeyOf(user);
+}
+
+// Модератор и создатель работают с любым классом, остальные — только со своим.
+export function isStaff(user) {
+  return Boolean(user) && ['moderator', 'creator'].includes(user.role);
+}
+
+// Школа и класс в подписи: берутся из того же ключа, по которому идут операции,
+// поэтому шапка не может показать один класс, а записать в другой.
+export function describeClassKey(classKey) {
+  // Разбираем тем же парсером, что и остальной код: иначе школа с '::' в названии
+  // обрезалась бы, и подпись перестала бы складываться обратно в ключ.
+  const { school, class: className } = parseClassKey(classKey);
+  return { school, className };
+}
+
+// Класс выбран как рабочий и отличается от собственного: только у staff такое возможно.
+// Нужен, чтобы пометить в интерфейсе, что человек смотрит чужой класс.
+export function isWorkingClass(user, classKey) {
+  if (!isStaff(user)) return false;
+  const own = ownClassKeyOf(user);
+  return Boolean(classKey) && Boolean(user.workClassKey) && classKey !== own;
 }

@@ -187,6 +187,9 @@ export async function updateUserClass(tgId, newClass) {
   user.classStatus = 'guest';
   user.voteBlocked = false;
   user.classJoinedAt = undefined;
+  // Рабочий класс staff привязан к прежнему месту: после смены класса он уводил бы
+  // ДЗ и состав в школу, из которой человек уже ушёл. Сбрасываем — пусть работает со своим.
+  user.workClassKey = '';
   user.markModified('completedHomework');
   await user.save();
   const local = await import('./localClassService.js');
