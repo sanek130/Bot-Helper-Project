@@ -817,8 +817,22 @@ export function getSupportDoneKeyboard(user) {
 
 // ---------- Локальный класс ----------
 
+// Ключ класса без импорта из guards.js: guards.js сам импортирует клавиатуры,
+// и обратная зависимость замкнула бы цикл модулей.
+function ownClassKeyOf(user) {
+  if (!user?.school || !user?.class) return '';
+  return `${user.school}::${user.class}`;
+}
+
+function getStaffClassKey(user) {
+  if (user?.workClassKey) return user.workClassKey;
+  return ownClassKeyOf(user);
+}
+
 // Экран класса в меню: у гостя — кнопка заявки, у участника — состав, у ожидающего — отмена.
-export function getLocalClassKeyboard(user, { pending = false } = {}) {
+// showWork — у staff есть ещё рабочий класс; его состав открывается отдельной кнопкой,
+// потому что в «своём классе» подменять класс нельзя: школа в шапке перестала бы быть своей.
+export function getLocalClassKeyboard(user, { pending = false, showWork = false, workLabel = '' } = {}) {
   const rows = [];
   if (pending) {
     rows.push([kcb(user, 'cancel_request', 'lc:cancel')]);
@@ -828,6 +842,8 @@ export function getLocalClassKeyboard(user, { pending = false } = {}) {
   if (user?.classStatus === 'member' || isModerator(user)) {
     rows.push([kcb(user, 'members', 'lc:members')]);
   }
+  // Подпись с названием класса: иначе две кнопки «Состав класса» не отличить.
+  if (showWork) rows.push([cb(truncate(`Состав: ${workLabel}`, 50), 'lc:members_work')]);
   rows.push([kcb(user, 'menu', 'menu:page:1')]);
   return inline(rows);
 }
@@ -855,7 +871,7 @@ export function membersPage(members, page = 0) {
   return { pages, page: current, start, slice: members.slice(start, start + MEMBERS_PAGE_SIZE), total: members.length };
 }
 
-export function getMembersKeyboard(members, user = null, page = 0) {
+export function getMembersKeyboard(members, user = null, page = 0, scope = 'own') {
   const { slice, page: current, pages } = membersPage(members, page);
   const rows = slice
     .filter((member) => member.specId !== user?.specId)
@@ -865,14 +881,19 @@ export function getMembersKeyboard(members, user = null, page = 0) {
     const next = (current + 1) % pages;
     rows.push([kcb(user, 'back', `lc:members:${prev}`), kcb(user, 'next', `lc:members:${next}`)]);
   }
-  rows.push([kcb(user, 'back', 'lc:open')]);
+  // Возврат туда, откуда пришли: из своего состава — в свой, из рабочего — в рабочий.
+  rows.push([kcb(user, 'back', scope === 'work' ? 'lc:members_work' : 'lc:open')]);
   return inline(rows);
 }
 
 // Карточка участника: исключить, отнять/вернуть голос, снять исключение.
-export function getMemberCardKeyboard(member, viewer, user = null) {
+export function getMemberCardKeyboard(member, viewer, user = null, scope = 'own') {
   const rows = [];
-  const sameClass = member.school === viewer?.school && member.class === viewer?.class;
+  // Сравниваем с тем классом, который реально открыт: у staff это может быть рабочий класс.
+  // Раньше сравнение шло по viewer.school/class, и модератор не видел кнопок в чужом составе.
+  const viewedKey = scope === 'work' ? getStaffClassKey(viewer) : ownClassKeyOf(viewer);
+  const memberKey = `${member.school ?? ''}::${member.class ?? ''}`;
+  const sameClass = Boolean(viewedKey) && memberKey === viewedKey;
   if (sameClass && member.classStatus === 'member') {
     // Роль переключается только у настоящего участника и только не у staff:
     // у модератора и создателя роль задаётся через env, сбросить её отсюда нельзя.
@@ -890,7 +911,7 @@ export function getMemberCardKeyboard(member, viewer, user = null) {
     ]);
   }
   if (member.classStatus === 'kicked') rows.push([kcb(user, 'unkick', `lc:unkick:${member.specId}`)]);
-  rows.push([kcb(user, 'back', 'lc:members')]);
+  rows.push([kcb(user, 'back', scope === 'work' ? 'lc:members_work' : 'lc:members')]);
   return inline(rows);
 }
 
